@@ -15,6 +15,7 @@
 
 ### Bug Fixes
 
+- fix: |Mailbox| Render `text/plain` messages without a white background in dark mode and show the format switch only when both plain-text and HTML bodies are present
 - fix: |Mailbox| Translate the mailbox expiry column in the admin and user lists into Spanish, Brazilian Portuguese, Japanese, and German
 - fix: |SMTP Proxy| Send `basic_password` as `x-custom-auth` when sending mail, so SMTP sends no longer fail with 401 when the worker sets `PASSWORDS`
 

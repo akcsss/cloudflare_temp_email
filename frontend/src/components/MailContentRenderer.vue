@@ -1,6 +1,8 @@
 <script setup>
 import { ref, computed, watch, nextTick } from "vue";
+import { computedAsync } from '@vueuse/core';
 import { useThemeVars } from 'naive-ui';
+import PostalMime from 'postal-mime';
 import { useScopedI18n } from '@/i18n/app'
 import { CloudDownloadRound, ReplyFilled, ForwardFilled, FullscreenRound, ImageRound, AttachFileRound,
   MarkEmailReadRound, MarkEmailUnreadRound, MoreHorizRound, DeleteOutlineRound, TextSnippetRound, InfoOutlined,
@@ -73,7 +75,16 @@ const props = defineProps({
   }
 });
 
-const showTextMail = ref(preferShowTextMail.value);
+const textMode = ref(preferShowTextMail.value);
+const contentType = computed(() => (props.mail.raw || '').split(/\r?\n\r?\n/, 1)[0]
+  .match(/^content-type:\s*([^;\s]+)/im)?.[1].toLowerCase());
+const showTextMail = computed(() => contentType.value === 'text/plain' || textMode.value);
+const rawWithBothBodies = computedAsync(async () => {
+  if (!contentType.value?.startsWith('multipart/')) return null;
+  const { raw } = props.mail;
+  const { text, html } = await PostalMime.parse(raw, { forceRfc822Attachments: true });
+  return text && html ? raw : null;
+}, null, { onError: () => console.warn('Unable to detect mail body formats') });
 const showAttachments = ref(false);
 const curAttachments = ref([]);
 const attachmentLoding = ref(false);
@@ -157,7 +168,7 @@ const closeMoreActions = () => {
 };
 
 const toggleTextMail = () => {
-  showTextMail.value = !showTextMail.value;
+  textMode.value = !textMode.value;
   closeMoreActions();
 };
 
@@ -266,7 +277,8 @@ const handleSaveToS3 = async (filename, blob) => {
                 </template>
                 {{ mail.is_unread === 1 ? t('markAsRead') : t('markAsUnread') }}
               </n-button>
-              <n-button block quaternary size="small" @click="toggleTextMail">
+              <n-button v-if="rawWithBothBodies && rawWithBothBodies === mail.raw"
+                block quaternary size="small" @click="toggleTextMail">
                 <template #icon><n-icon :component="TextSnippetRound" /></template>
                 {{ showTextMail ? t('showHtmlMail') : t('showTextMail') }}
               </n-button>
