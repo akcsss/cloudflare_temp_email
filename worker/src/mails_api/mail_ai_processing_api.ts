@@ -4,6 +4,7 @@ import { routePath } from 'hono/route';
 import { resolveRawEmail } from '../gzip';
 import i18n from '../i18n';
 import { getMailProcessingInputLimit, getMailProcessingProviderForAddress, isMailProcessingLanguage, summarizeMail, translateMail } from '../mail_ai_processing';
+import { MailProcessingOutputLimitError } from '../mail_ai_processing/providers';
 import type { RawMailRow } from '../models';
 import { getBooleanValue, htmlToText } from '../utils';
 import { commonParseMail } from '../utils/mail_parser';
@@ -100,7 +101,13 @@ async function processMail(c: Context<HonoCustomType>, action: MailAction): Prom
             ? await summarizeMail(provider, input, locale, c.env.MAIL_PROCESSING_SUMMARY_PROMPT)
             : await translateMail(provider, input, mail, targetLanguage || locale, c.env.MAIL_PROCESSING_TRANSLATION_PROMPT);
         return c.json(result, 200, { 'Cache-Control': 'no-store' });
-    } catch {
+    } catch (error) {
+        if (error instanceof DOMException && error.name === 'TimeoutError') {
+            return c.text(msgs.MailProcessingTimedOutMsg, 504);
+        }
+        if (error instanceof MailProcessingOutputLimitError) {
+            return c.text(msgs.MailProcessingOutputLimitMsg, 502);
+        }
         return c.text(msgs.MailProcessingFailedMsg, 502);
     }
 }

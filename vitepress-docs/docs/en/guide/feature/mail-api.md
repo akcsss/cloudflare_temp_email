@@ -46,6 +46,8 @@ For HTML translation in client mode, send `html` instead of `text`. When server 
 
 Results are not cached or persisted. See [site AI service setup](./ai-extract#mail-processing).
 
+Summaries and translations share an 8,192-token output limit. Browser requests and the Worker's requests to external models each have a 120-second timeout. The Worker returns `504` on timeout and `502` if the model output is truncated. The input limit is unchanged.
+
 ## Admin Mail API
 
 Supports `address` filter

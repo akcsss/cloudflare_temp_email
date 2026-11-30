@@ -9,6 +9,8 @@ const messages: LocaleMessages = {
     MailProcessingTooLongMsg: "邮件太长，无法处理",
     MailProcessingEmptyMsg: "这封邮件没有可处理的文本",
     MailProcessingFailedMsg: "AI 服务暂时无法处理这封邮件，请稍后重试。",
+    MailProcessingTimedOutMsg: "AI 处理超时，请重试。",
+    MailProcessingOutputLimitMsg: "AI 输出超出上限，结果不完整。请尝试处理较短的邮件或切换正文格式。",
     InvalidWebhookFilterMsg: "无效的过滤规则",
     WebhookFilterEvaluationFailedMsg: "无法判断过滤规则，请检查邮件是否能正常解析",
     InvalidMailIdMsg: "无效的邮件 ID",

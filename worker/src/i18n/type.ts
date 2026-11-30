@@ -7,6 +7,8 @@ export type LocaleMessages = {
     MailProcessingTooLongMsg: string
     MailProcessingEmptyMsg: string
     MailProcessingFailedMsg: string
+    MailProcessingTimedOutMsg: string
+    MailProcessingOutputLimitMsg: string
     InvalidWebhookFilterMsg: string
     WebhookFilterEvaluationFailedMsg: string
     InvalidMailIdMsg: string

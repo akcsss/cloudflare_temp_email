@@ -296,6 +296,38 @@ test('Workers AI rejects truncated summaries and accepts a normal stop', async (
   }
 });
 
+test('reports timeout and output truncation consistently for mail AI processing', async ({ request }) => {
+  const { address, jwt } = await createTestAddress(request, 'html-limits');
+  try {
+    const mail = await seedMail(request, address, jwt, 'text/html', '<p>fixture-token-limit</p>');
+    const translate = endpoint(mail.id, 'translate');
+    for (const provider of ['workers-ai', 'openai-chat', 'openai-responses', 'claude-messages']) {
+      const headers = { ...resultHeaders, ...auth(jwt), 'x-test-mail-processing-provider': provider };
+      const truncated = await request.post(translate, {
+        headers: { ...headers, 'x-test-mail-processing-read-from-server': 'true' }, data: { format: 'html' },
+      });
+      expect(truncated.status()).toBe(502);
+      const message = 'The AI output was truncated. Try processing a shorter email or choosing a different format.';
+      expect(await truncated.text()).toBe(message);
+      for (const url of [translate, endpoint(mail.id)]) {
+        const text = await request.post(url, { headers, data: { subject: 'Test', text: 'fixture-token-limit' } });
+        expect(text.status()).toBe(502);
+        expect(await text.text()).toBe(message);
+      }
+    }
+
+    const headers = { ...resultHeaders, ...auth(jwt), 'x-test-mail-processing-provider': 'openai-responses', 'x-lang': 'zh' };
+    const timeout = await request.post(translate, { headers, data: { subject: 'Test', html: '<p>fixture-provider-timeout</p>' } });
+    expect(timeout.status()).toBe(504);
+    expect(await timeout.text()).toBe('AI 处理超时，请重试。');
+    const partial = await request.post(translate, { headers, data: { subject: 'Test', html: '<p>fixture-token-limit</p>' } });
+    expect(partial.status()).toBe(502);
+    expect(await partial.text()).toBe('AI 输出超出上限，结果不完整。请尝试处理较短的邮件或切换正文格式。');
+  } finally {
+    await deleteAddress(request, jwt);
+  }
+});
+
 test('uses the requested language and the configured Worker prompts', async ({ request }) => {
   const { address, jwt } = await createTestAddress(request, 'process-links');
   try {

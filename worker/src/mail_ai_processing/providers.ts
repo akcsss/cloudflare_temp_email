@@ -1,5 +1,7 @@
 const DEFAULT_WORKERS_AI_MODEL = '@cf/meta/llama-3.1-8b-instruct-fast';
-const MAX_OUTPUT_TOKENS = 4096;
+const MAX_OUTPUT_TOKENS = 8192;
+
+export class MailProcessingOutputLimitError extends Error {}
 
 type Protocol = 'openai-chat' | 'openai-responses' | 'claude-messages';
 type HttpProvider = { protocol: Protocol; model: string; url: URL; apiKey: string };
@@ -36,6 +38,7 @@ type ProviderResponse = {
     usage?: { completion_tokens?: number };
     choices?: { finish_reason?: string; message?: { content?: string } }[];
     status?: string;
+    incomplete_details?: { reason?: string } | null;
     output?: { type: string; content?: TextBlock[] }[];
     content?: TextBlock[];
     stop_reason?: string;
@@ -49,7 +52,7 @@ const textBlocks = (blocks: TextBlock[], type: string): string => blocks
 async function requestProvider(provider: HttpProvider, body: object, authHeaders: Record<string, string>) {
     const response = await fetch(provider.url, {
         method: 'POST', headers: { 'content-type': 'application/json', ...authHeaders }, body: JSON.stringify(body),
-        redirect: 'manual', signal: AbortSignal.timeout(20_000),
+        redirect: 'manual', signal: AbortSignal.timeout(120_000),
     });
     if (!response.ok) throw new Error('Mail processing provider request failed');
     return response.json<ProviderResponse>();
@@ -62,11 +65,12 @@ export async function generateMailText(provider: Provider, instruction: string, 
             messages, max_tokens: MAX_OUTPUT_TOKENS, stream: false,
         }) as ProviderResponse;
         const choice = result.choices?.[0];
+        if (choice?.finish_reason === 'length') throw new MailProcessingOutputLimitError();
         if (choice?.finish_reason) {
             if (choice.finish_reason !== 'stop') return '';
             return result.response || choice.message?.content || '';
         }
-        if ((result.usage?.completion_tokens ?? 0) >= MAX_OUTPUT_TOKENS) return '';
+        if ((result.usage?.completion_tokens ?? 0) >= MAX_OUTPUT_TOKENS) throw new MailProcessingOutputLimitError();
         return result.response || '';
     }
 
@@ -75,6 +79,7 @@ export async function generateMailText(provider: Provider, instruction: string, 
         const result = await requestProvider(provider, {
             model, system: instruction, messages: [messages[1]], max_tokens: MAX_OUTPUT_TOKENS,
         }, { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' });
+        if (result.stop_reason === 'max_tokens') throw new MailProcessingOutputLimitError();
         return result.stop_reason === 'end_turn' ? textBlocks(result.content || [], 'text') : '';
     }
 
@@ -83,6 +88,9 @@ export async function generateMailText(provider: Provider, instruction: string, 
         const result = await requestProvider(provider, {
             model, instructions: instruction, input: text, max_output_tokens: MAX_OUTPUT_TOKENS, store: false,
         }, authorization);
+        if (result.status === 'incomplete' && result.incomplete_details?.reason === 'max_output_tokens') {
+            throw new MailProcessingOutputLimitError();
+        }
         if (result.status !== 'completed') return '';
         const blocks = (result.output || []).filter(item => item.type === 'message').flatMap(item => item.content || []);
         return textBlocks(blocks, 'output_text');
@@ -92,5 +100,6 @@ export async function generateMailText(provider: Provider, instruction: string, 
         model, messages, max_completion_tokens: MAX_OUTPUT_TOKENS, store: false,
     }, authorization);
     const choice = result.choices?.[0];
+    if (choice?.finish_reason === 'length') throw new MailProcessingOutputLimitError();
     return choice?.finish_reason === 'stop' ? choice.message?.content || '' : '';
 }

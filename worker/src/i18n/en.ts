@@ -9,6 +9,8 @@ const messages: LocaleMessages = {
     MailProcessingTooLongMsg: "This email is too long to process",
     MailProcessingEmptyMsg: "This email has no text to process",
     MailProcessingFailedMsg: "The AI service could not process this email. Try again later.",
+    MailProcessingTimedOutMsg: "AI processing timed out. Please try again.",
+    MailProcessingOutputLimitMsg: "The AI output was truncated. Try processing a shorter email or choosing a different format.",
     InvalidWebhookFilterMsg: "Invalid filter",
     WebhookFilterEvaluationFailedMsg: "Unable to evaluate filter; check whether the email can be parsed",
     InvalidMailIdMsg: "Invalid mail ID",
