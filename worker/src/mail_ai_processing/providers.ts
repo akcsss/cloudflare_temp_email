@@ -1,8 +1,10 @@
+import { getBooleanValue } from '../utils';
+
 const DEFAULT_WORKERS_AI_MODEL = '@cf/meta/llama-3.1-8b-instruct-fast';
 const MAX_OUTPUT_TOKENS = 8192;
 
 type Protocol = 'openai-chat' | 'openai-responses' | 'claude-messages';
-type HttpProvider = { protocol: Protocol; model: string; url: URL; apiKey: string };
+type HttpProvider = { protocol: Protocol; model: string; url: URL; apiKey: string; cache?: 'no-store' };
 type Provider = { protocol: 'workers-ai'; model: string; ai: Ai } | HttpProvider;
 
 const PATHS = {
@@ -10,6 +12,42 @@ const PATHS = {
     'openai-responses': '/responses',
     'claude-messages': '/messages',
 };
+
+function proxyBase(value: unknown): URL | null {
+    const url = typeof value === 'string' ? URL.parse(value.trim()) : null;
+    if (!url || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return null;
+    url.pathname = url.pathname.replace(/\/+$/, '');
+    return url;
+}
+
+export function getCustomMailProxyBases(env: Bindings): URL[] {
+    if (!getBooleanValue(env.ENABLE_CUSTOM_MAIL_PROCESSING)) return [];
+    const value = env.CUSTOM_MAIL_PROCESSING_PROXY_URLS;
+    try {
+        const list: unknown = typeof value === 'string' ? JSON.parse(value) : value;
+        return Array.isArray(list) ? list.map(proxyBase).filter((url): url is URL => url !== null) : [];
+    } catch {
+        return [];
+    }
+}
+
+export function getApprovedCustomMailProxyBase(bases: URL[], value: unknown): URL | undefined {
+    const requested = proxyBase(value);
+    return requested ? bases.find(base => base.href === requested.href) : undefined;
+}
+
+export function getCustomMailProxyProvider(
+    approved: URL, config: { protocol?: unknown; model?: unknown; apiKey?: unknown },
+): HttpProvider | null {
+    const { protocol } = config;
+    if (protocol !== 'openai-chat' && protocol !== 'openai-responses' && protocol !== 'claude-messages') return null;
+    const model = typeof config.model === 'string' ? config.model.trim() : '';
+    const apiKey = typeof config.apiKey === 'string' ? config.apiKey.trim() : '';
+    if (!model || model.length > 256 || !apiKey || apiKey.length > 4096 || /[^\x21-\x7e]/.test(apiKey)) return null;
+    const url = new URL(approved.href);
+    url.pathname = url.pathname.replace(/\/+$/, '') + PATHS[protocol];
+    return { protocol, model, url, apiKey, cache: 'no-store' };
+}
 
 export function getMailProcessingProvider(env: Bindings): Provider | null {
     const protocol = env.MAIL_PROCESSING_PROVIDER;
@@ -49,7 +87,7 @@ const textBlocks = (blocks: TextBlock[], type: string): string => blocks
 async function requestProvider(provider: HttpProvider, body: object, authHeaders: Record<string, string>) {
     const response = await fetch(provider.url, {
         method: 'POST', headers: { 'content-type': 'application/json', ...authHeaders }, body: JSON.stringify(body),
-        redirect: 'manual', signal: AbortSignal.timeout(120_000),
+        redirect: 'manual', cache: provider.cache, signal: AbortSignal.timeout(120_000),
     });
     if (!response.ok) throw new Error('Mail processing provider request failed');
     return response.json<ProviderResponse>();

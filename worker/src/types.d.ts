@@ -124,6 +124,8 @@ type Bindings = {
     AI_EXTRACT_MODEL: string | undefined
 
     ENABLE_MAIL_PROCESSING?: string | boolean
+    ENABLE_CUSTOM_MAIL_PROCESSING?: string | boolean
+    CUSTOM_MAIL_PROCESSING_PROXY_URLS?: string | string[]
     ENABLE_MAIL_PROCESSING_READ_FROM_SERVER?: string | boolean
     MAIL_PROCESSING_MAX_INPUT_LENGTH?: string | number
     MAIL_PROCESSING_PROVIDER?: string
