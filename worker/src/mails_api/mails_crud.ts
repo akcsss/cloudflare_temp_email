@@ -7,6 +7,7 @@ import { resolveRawEmailRow } from '../gzip'
 import { getSendBalanceState } from './send_balance';
 import { renewAddressPasswordLoginToken } from '../address_auth';
 import { getMailProcessingProviderForAddress } from '../mail_ai_processing';
+import { getCustomMailProxyBases } from '../mail_ai_processing/providers';
 
 const listMails = async (c: Context<HonoCustomType>) => {
     const { address } = c.get("jwtPayload")
@@ -75,6 +76,8 @@ const getSettings = async (c: Context<HonoCustomType>) => {
         send_balance: balance || 0,
         new_address_token: await renewAddressPasswordLoginToken(c, c.get("jwtPayload")),
         enableMailProcessing: Boolean(mailProcessingProvider),
+        enableCustomMailProcessing: getBooleanValue(c.env.ENABLE_CUSTOM_MAIL_PROCESSING),
+        enableCustomMailProcessingProxy: !mailProcessingProvider && getCustomMailProxyBases(c.env).length > 0,
         enableMailProcessingReadFromServer: getBooleanValue(c.env.ENABLE_MAIL_PROCESSING_READ_FROM_SERVER),
     });
 };
