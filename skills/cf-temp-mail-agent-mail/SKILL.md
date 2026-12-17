@@ -1,25 +1,28 @@
 ---
 name: cf-temp-mail-agent-mail
-description: Read and send mails from a cloudflare_temp_email mailbox using a user-supplied Address JWT and API base URL. Use when the user (or an agent such as OpenClaw / Codex / Cursor) needs to list the inbox, fetch a specific message, or send an email via the server-parsed /api/parsed_mails, /api/parsed_mail/:id, and /api/send_mail endpoints. Falls back to local parsing of /api/mail/:id raw source with mail-parser-wasm + postal-mime if the parsed endpoints are unavailable. Does NOT handle mailbox creation — the user provides the JWT themselves.
+description: Read and send mails from a cloudflare_temp_email mailbox using a locally configured Address JWT and API base URL. Use when the user (or an agent such as OpenClaw / Codex / Cursor) needs to list the inbox, fetch a specific message, or send an email via the server-parsed /api/parsed_mails, /api/parsed_mail/:id, and /api/send_mail endpoints. Falls back to local parsing of /api/mail/:id raw source with mail-parser-wasm + postal-mime if the parsed endpoints are unavailable. Does NOT handle mailbox creation.
 ---
 
 # Temp-Mail Agent Usage
 
-## Prerequisites
+## Local credential setup
 
-The user must first **open the frontend** (e.g. `https://mail.example.com`) in a browser and create or log into a mailbox address. This step may require passing a Turnstile CAPTCHA that agents cannot complete. After that, the **Address JWT** is displayed in the frontend UI and can be copied directly.
+The user creates or opens the mailbox in the frontend and completes Turnstile if required. **Never ask for the Address JWT or site password in chat.** Keep both out of command arguments, logs and version control.
 
-## Inputs the user must provide
+Run locally to create or restrict the credentials file without overwriting it:
 
-- `BASE` — API base URL, e.g. `https://mail.example.com`.
-- `JWT` — Address JWT, visible and copyable from the frontend UI after creating or logging into a mailbox.
-- *(optional)* `SITE_PASSWORD` — only if the deployment enabled `x-custom-auth`.
+```bash
+(
+  set -e
+  umask 077
+  mkdir -p ~/.cf-temp-mail
+  chmod 700 ~/.cf-temp-mail
+  touch ~/.cf-temp-mail/credentials.json
+  chmod 600 ~/.cf-temp-mail/credentials.json
+)
+```
 
-If anything is missing, ask the user before making requests.
-
-## Credential persistence
-
-To avoid asking every time, save credentials to `~/.cf-temp-mail/credentials.json`:
+Open `~/.cf-temp-mail/credentials.json` in a local editor. Set `base` to the trusted HTTPS API URL and copy the **Address JWT** from the mailbox UI into `jwt`. Set `site_password` only if the site requires `x-custom-auth`.
 
 ```json
 {
@@ -29,7 +32,7 @@ To avoid asking every time, save credentials to `~/.cf-temp-mail/credentials.jso
 }
 ```
 
-On first use, if the file exists, read and use it. If not, ask the user and save for next time. Before each request, validate the JWT via `GET /api/settings` — if it returns `401`, inform the user the JWT is expired and ask for a fresh one, then update the file.
+If credentials are missing or expired, stop and ask the user to update `~/.cf-temp-mail/credentials.json` locally. Read it inside the request process without printing its contents.
 
 ## Required headers
 
@@ -72,24 +75,40 @@ Attachments carry metadata only; no binary content.
 
 ### 1. Smoke-test the JWT
 
+Before each request, check `/api/settings` and stop on failure. Use curl 7.76+ and keep the `jq` filter: the response may contain a renewed JWT.
+
 ```bash
-curl -s "$BASE/api/settings" -H "Authorization: Bearer $JWT"
+set -o pipefail
+
+mail_api() {
+  local file=~/.cf-temp-mail/credentials.json base fail=--fail
+  [[ $1 == /api/settings ]] && fail=--fail-with-body
+  base=$(jq -er 'select(.jwt and .jwt != "" and .jwt != "<ADDRESS_JWT>") | .base' "$file") || return 1
+  jq -r '"Authorization: Bearer \(.jwt)",
+         (.site_password // "" | select(length > 0) | "x-custom-auth: \(.)")' "$file" |
+    curl -q -sS "$fail" --proto '=https' -H @- "$base$1" "${@:2}"
+}
+
+mail_api /api/settings -H 'x-lang: en' | jq -Rse '
+  (try fromjson catch {}) as $data |
+  if . == "Invalid address credential" then error("Check the address JWT")
+  elif $data.code == "AUTH_SITE_PASSWORD_INVALID" then error("Check the site password")
+  else $data | select(.address) | {address, send_balance} end'
 # → { "address": "abc123@example.com", "send_balance": 0 }
 ```
 
-If this returns `401`, JWT is wrong / expired / mismatched with `BASE` — ask the user for a fresh one.
+On `401`, check the API URL and have the user correct the relevant credential locally before retrying.
 
 ### 2. List the inbox
 
 ```bash
-curl -s "$BASE/api/parsed_mails?limit=20&offset=0" \
-  -H "Authorization: Bearer $JWT"
+mail_api '/api/parsed_mails?limit=20&offset=0'
 ```
 
 ### 3. Get one mail
 
 ```bash
-curl -s "$BASE/api/parsed_mail/<id>" -H "Authorization: Bearer $JWT"
+mail_api /api/parsed_mail/42
 ```
 
 ## Send mail
@@ -121,8 +140,7 @@ Requires `send_balance > 0` (check via `/api/settings`). The deployment must hav
 ### Send example
 
 ```bash
-curl -s -X POST "$BASE/api/send_mail" \
-  -H "Authorization: Bearer $JWT" \
+mail_api /api/send_mail \
   -H "Content-Type: application/json" \
   -d '{"from_name":"","to_mail":"someone@example.com","to_name":"","subject":"Test","content":"Hello","is_html":false}'
 ```
@@ -131,12 +149,16 @@ curl -s -X POST "$BASE/api/send_mail" \
 
 If `/api/parsed_mails` / `/api/parsed_mail/:id` returns `404` (older deployment) or a parse error, fall back to `/api/mails` / `/api/mail/:id` (RFC822 `raw`) and parse locally. Mirror the frontend strategy in `frontend/src/utils/email-parser.js`: try **`mail-parser-wasm`** first, fall back to **`postal-mime`**.
 
+Tested locally with Node.js 26.15.0 and these exact versions:
+
 ```bash
-npm i mail-parser-wasm postal-mime
+npm install --save-exact mail-parser-wasm@0.2.4 postal-mime@4.2.1
 ```
 
 ```js
-// parseRaw.mjs — drop-in parser matching frontend behavior
+// parseRaw.mjs — usage: mail_api /api/mail/42 | node parseRaw.mjs
+import { json } from 'node:stream/consumers';
+
 async function parseRaw(raw) {
     try {
         const { parse_message } = await import('mail-parser-wasm');
@@ -168,19 +190,18 @@ async function parseRaw(raw) {
         attachments: (p.attachments || []).map(a => ({
             filename: a.filename || a.contentId || '',
             mimeType: a.mimeType || '',
-            size: a.content?.length ?? 0,
+            size: a.content?.byteLength ?? 0,
         })),
     };
 }
 
-// usage
-const row = await (await fetch(`${BASE}/api/mail/${id}`, {
-    headers: { Authorization: `Bearer ${JWT}` },
-})).json();
+const row = await json(process.stdin);
+if (typeof row?.raw !== 'string') throw new Error('Mail not found or raw source unavailable');
 const parsed = await parseRaw(row.raw);
+console.log(JSON.stringify(parsed));
 ```
 
-For attachment bytes, use `postal-mime` directly — `parsed.attachments[i].content` is a `Uint8Array`.
+For attachment bytes, use `postal-mime` directly — `p.attachments[i].content` is an `ArrayBuffer` by default.
 
 ## Polling discipline
 
@@ -191,8 +212,8 @@ For attachment bytes, use `postal-mime` directly — `parsed.attachments[i].cont
 
 ## Common errors
 
-- `401 InvalidAddressCredentialMsg` — JWT wrong/expired/sent via wrong header. Ask the user for a fresh JWT.
-- `401 CustomAuthPasswordMsg` — site requires `x-custom-auth`; attach `SITE_PASSWORD`.
+- `401` (Check the address JWT) — verify the header and API URL; have the user replace `jwt` locally if needed.
+- `401` (Check the site password) — have the user set or update `site_password` locally.
 - `400 InvalidLimitMsg` / `InvalidOffsetMsg` — `limit` must be 1..100, `offset ≥ 0`.
 - `404` on `/api/parsed_mail*` — deployment predates the parsed endpoints; use the fallback.
 - `429` — rate limited; back off.
