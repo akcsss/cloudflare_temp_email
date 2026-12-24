@@ -2,6 +2,7 @@ import { Context } from "hono";
 import { Jwt } from "hono/utils/jwt";
 import { validateAddressPayload, verifyAddressToken } from '../address_auth';
 import { CONSTANTS } from "../constants";
+import { validBindingId, webPushSetting } from "../email/web_push";
 import { getBooleanValue, getIntValue, getJsonSetting } from "../utils";
 import { deleteAddressWithData, newAddress } from "../common";
 import { generateRandomName } from "../utils/address_creation";
@@ -138,7 +139,8 @@ const removeTelegramBinding = async (
 }
 
 export const unbindTelegramAddress = async (
-    c: Context<HonoCustomType>, userId: string, address: string
+    c: Context<HonoCustomType>, userId: string, address: string,
+    webPush?: { bindingId: string; unconfirmed?: boolean }
 ): Promise<boolean> => {
     const msgs = i18n.getMessagesbyContext(c);
     const bindings = await getTelegramBindings(c, userId);
@@ -151,6 +153,10 @@ export const unbindTelegramAddress = async (
         } catch (e) {
             console.log(`Failed to validate Telegram binding: ${(e as Error).message}`);
             continue;
+        }
+        if (webPush) {
+            if (!validBindingId(webPush.bindingId)) throw Error("Invalid binding ID");
+            await webPushSetting.revoke(c.env.DB, Number(payload.address_id), webPush.bindingId, webPush.unconfirmed);
         }
         return await removeTelegramBinding(c, userId, address, bindings);
     }

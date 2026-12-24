@@ -98,12 +98,14 @@ const columns = [
                         onPositiveClick: async () => {
                             const current = row.address === settings.value.address
                             const token = jwt.value
-                            if (current && !await revokeBeforeLogout()) return
-                            try {
-                                await api.fetch(`/telegram/unbind_address`, {
+                            const unbind = (webPush?: { bindingId: string; unconfirmed: boolean }) =>
+                                api.fetch('/telegram/unbind_address', {
                                     method: 'POST',
-                                    body: JSON.stringify({ initData: telegramApp.value.initData, address: row.address })
+                                    body: JSON.stringify({ initData: telegramApp.value.initData, address: row.address, webPush })
                                 })
+                            try {
+                                if (!current) await unbind()
+                                else if (!await revokeBeforeLogout(unbind)) return
                                 if (current && jwt.value === token) jwt.value = ""
                                 location.reload()
                             } catch (error) {

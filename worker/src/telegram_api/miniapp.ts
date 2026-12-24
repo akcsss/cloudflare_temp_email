@@ -123,10 +123,10 @@ async function bindAddress(c: Context<HonoCustomType>): Promise<Response> {
 }
 
 async function unbindAddress(c: Context<HonoCustomType>): Promise<Response> {
-    const { initData, address } = await c.req.json();
+    const { initData, address, webPush } = await c.req.json();
     try {
         const userId = await checkTelegramAuth(c, initData);
-        await unbindTelegramAddress(c, userId, address);
+        await unbindTelegramAddress(c, userId, address, webPush);
         return c.json({ success: true });
     }
     catch (e) {

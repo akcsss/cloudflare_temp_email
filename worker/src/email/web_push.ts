@@ -7,6 +7,8 @@ import { mailboxSetting } from "../utils/mailbox_settings";
 
 type PushBinding = { bindingId: string; subscription: PushSubscription };
 const cancellationKey = (id: string) => "cancelled:" + id;
+export const validBindingId = (id: unknown) => typeof id === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id);
 
 export const webPushSetting = {
     ...mailboxSetting<PushBinding>("web_push", "subscription"),
@@ -24,8 +26,11 @@ export const webPushSetting = {
         return meta.changes > 0;
     },
 
-    cancelPending(db: D1Database, addressId: number, bindingId: string) {
-        return mailboxSetting("web_push", cancellationKey(bindingId)).save(db, addressId, true, Date.now() + 86400000);
+    async revoke(db: D1Database, addressId: number, bindingId: string, unconfirmed?: boolean) {
+        if (unconfirmed === true) {
+            await mailboxSetting("web_push", cancellationKey(bindingId)).save(db, addressId, true, Date.now() + 86400000);
+        }
+        await this.remove(db, addressId, { path: "$.bindingId", expected: bindingId });
     },
 
     cleanup(db: D1Database) {

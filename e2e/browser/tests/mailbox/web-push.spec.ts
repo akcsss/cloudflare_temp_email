@@ -3,6 +3,8 @@ import { createECDH, randomBytes } from 'node:crypto';
 import { FRONTEND_URL, WORKER_URL, createTestAddress, deleteAddress, seedTestMail } from '../../../fixtures/test-helpers';
 import { telegramInitData } from '../../../telegram/fixtures/init-data';
 
+const revokeWarning = 'Notifications may still arrive on this device. Sign back in to turn them off.';
+
 async function enablePush(toggle: Locator) {
   await toggle.click();
   await toggle.page().getByRole('dialog').getByRole('button', { name: 'Enable', exact: true }).click();
@@ -307,7 +309,11 @@ test('Telegram unbind waits for Web Push and revokes the current binding before 
     await page.addInitScript(data => {
       Object.assign(window, { Telegram: { WebApp: { initData: data } } });
     }, initData);
-    const { headers, url } = await mockPush(page, jwt);
+    const { headers, url, subscription } = await mockPush(page, jwt);
+    const check = async (bindingId: string) => {
+      const res = await request.post(url + '/check', { headers, data: { address, bindingId } });
+      return res.json();
+    };
     await page.goto(FRONTEND_URL + '/en/');
     await page.getByText('Mailbox Settings', { exact: true }).click();
     const toggle = page.getByRole('group', { name: 'New mail notifications' }).getByRole('button');
@@ -325,24 +331,27 @@ test('Telegram unbind waits for Web Push and revokes the current binding before 
     await manage.click();
     await unbind(address);
     await expect(confirm).toBeEnabled();
-    await page.route('**/api/web_push', route => route.request().method() === 'DELETE'
-      ? route.fulfill({ status: 503 }) : route.continue());
+    await page.route('**/telegram/unbind_address', route => {
+      const data = route.request().postDataJSON();
+      return route.continue({ postData: { ...data, webPush: { bindingId: 'invalid' } } });
+    }, { times: 1 });
+    const firstUnbind = page.waitForResponse(r => r.url().endsWith('/telegram/unbind_address'));
     await confirm.click();
     await registration.continue();
-    await expect(page.getByText('Could not update notifications. Try again.')).toBeVisible();
-    await page.unroute('**/api/web_push');
+    expect((await firstUnbind).status()).toBe(400);
     await expect(confirm).toBeHidden();
     expect(await page.evaluate(() => localStorage.jwt)).toBe(jwt);
 
     const bindingId = await page.evaluate(a => JSON.parse(localStorage.webPushBindings)[a].bindingId, address);
-    const check = async () => {
-      const res = await request.post(url + '/check', { headers, data: { address, bindingId } });
-      return res.json();
-    };
+    const denied = await request.post(WORKER_URL + '/telegram/unbind_address', {
+      data: { initData: telegramInitData(Date.now() + 1), address, webPush: { bindingId } },
+    });
+    expect(denied.status()).toBe(400);
+    expect(await check(bindingId)).toEqual({ active: true });
     await unbind(other.address);
     await Promise.all([page.waitForEvent('load'), confirm.click()]);
     expect(await page.evaluate(() => localStorage.jwt)).toBe(jwt);
-    expect(await check()).toEqual({ active: true });
+    expect(await check(bindingId)).toEqual({ active: true });
 
     await manage.click();
     const checking = Promise.withResolvers<Route>();
@@ -351,16 +360,27 @@ test('Telegram unbind waits for Web Push and revokes the current binding before 
     const checkRequest = await checking.promise;
     await unbind(address);
     await expect(confirm).toBeEnabled();
-    const revoked = page.waitForResponse(r => r.url().endsWith('/api/web_push') && r.request().method() === 'DELETE');
-    const unbound = page.waitForResponse(r => r.url().endsWith('/telegram/unbind_address'));
+    const unbound = page.waitForRequest(r => r.url().endsWith('/telegram/unbind_address'));
     const loaded = page.waitForEvent('load');
     await confirm.click();
-    expect((await revoked).ok()).toBeTruthy();
+    expect((await unbound).postDataJSON().webPush.bindingId).toBe(bindingId);
     await checkRequest.continue();
     await loaded;
-    expect((await unbound).ok()).toBeTruthy();
     expect(await page.evaluate(() => localStorage.jwt)).toBe('');
-    expect(await check()).toEqual({ active: false });
+    expect(await page.evaluate(a => JSON.parse(localStorage.webPushBindings)[a], address)).toBeUndefined();
+    expect(await check(bindingId)).toEqual({ active: false });
+
+    // Unlinking with the previous device's ID must not revoke its replacement.
+    const rebound = await request.post(WORKER_URL + '/telegram/bind_address', { data: { initData, jwt } });
+    expect(rebound.ok()).toBeTruthy();
+    const replacement = await request.post(url, { headers, data: { address, subscription } });
+    expect(replacement.ok()).toBeTruthy();
+    const replacementId = (await replacement.json()).bindingId;
+    const stale = await request.post(WORKER_URL + '/telegram/unbind_address', {
+      data: { initData, address, webPush: { bindingId } },
+    });
+    expect(stale.ok()).toBeTruthy();
+    expect(await check(replacementId)).toEqual({ active: true });
   } finally {
     await deleteAddress(request, jwt);
     await deleteAddress(request, other.jwt);
@@ -394,28 +414,18 @@ test('a mailbox expiring while Web Push is paused can still log out', async ({ p
     await expect(toggle).toHaveAccessibleName('Disable');
     await page.clock.setFixedTime(expiresAt + 1000);
     const logout = { name: 'Log Out of Mailbox', exact: true };
-    await page.getByRole('button', logout).click();
     const confirm = page.getByRole('dialog').getByRole('button', logout);
-    await page.route('**/api/web_push', route => route.fulfill({
-      status: 401, body: 'Invalid address credential',
-    }), { times: 1 });
-    await confirm.click();
-    await expect(page.getByText('Could not update notifications. Try again.')).toBeVisible();
-    expect(await page.evaluate(() => localStorage.jwt)).toBe(jwt);
-    expect((await binding()).expiresAt).toBe(expiresAt);
-    await page.reload();
-    await settings.click();
-    await page.getByRole('button', logout).click();
-    await page.route('**/api/web_push', route => route.fulfill({
-      status: 401, json: { code: 'AUTH_SITE_PASSWORD_INVALID' },
-    }), { times: 1 });
-    await confirm.click();
-    await expect(page.getByText('Could not update notifications. Try again.')).toBeVisible();
-    expect(await page.evaluate(() => localStorage.jwt)).toBe(jwt);
-    expect((await binding()).expiresAt).toBe(expiresAt);
+    for (const response of [{ body: 'Invalid address credential' }, { json: { code: 'AUTH_SITE_PASSWORD_INVALID' } }]) {
+      await page.getByRole('button', logout).click();
+      await page.route('**/api/web_push', route => route.fulfill({ status: 401, ...response }), { times: 1 });
+      await Promise.all([page.waitForEvent('load'), confirm.click()]);
+      await expect(page.getByText(revokeWarning)).toBeVisible();
+      expect(await page.evaluate(() => localStorage.jwt)).toBe('');
+      expect((await binding()).expiresAt).toBe(expiresAt);
+      await page.goto(FRONTEND_URL + '/en/?jwt=' + jwt);
+      await settings.click();
+    }
 
-    await page.reload();
-    await settings.click();
     await seedExpiry(Date.now() - 1000);
     await page.getByRole('button', logout).click();
     const revoked = page.waitForResponse(r => r.url().endsWith('/api/web_push') && r.request().method() === 'DELETE');
@@ -494,7 +504,7 @@ test('logout from an older tab revokes a binding created in another tab', async 
   }
 });
 
-test('mailbox logout revokes its push binding before clearing the credential', async ({ page, request }) => {
+test('mailbox logout survives a failed revocation and allows a retry after login', async ({ page, request }) => {
   const { address, jwt } = await createTestAddress(request, 'pushlogout');
   try {
     const { headers, url } = await mockPush(page, jwt);
@@ -509,9 +519,14 @@ test('mailbox logout revokes its push binding before clearing the credential', a
     await page.getByRole('button', logout).click();
     const confirm = page.getByRole('dialog').getByRole('button', logout);
     await page.route('**/api/web_push', route => route.abort(), { times: 1 });
-    await confirm.click();
-    await expect(page.getByText('Could not update notifications. Try again.')).toBeVisible();
-    expect(await page.evaluate(() => localStorage.jwt)).toBe(jwt);
+    await Promise.all([page.waitForEvent('load'), confirm.click()]);
+    await expect(page.getByText(revokeWarning)).toBeVisible();
+    expect(await page.evaluate(() => localStorage.jwt)).toBe('');
+    expect(await page.evaluate(a => JSON.parse(localStorage.webPushBindings)[a].bindingId, address)).toBe(bindingId);
+    await page.goto(FRONTEND_URL + '/en/?jwt=' + jwt);
+    await page.getByText('Mailbox Settings', { exact: true }).click();
+    await expect(page.getByText(revokeWarning)).toHaveCount(0);
+    await page.getByRole('button', logout).click();
     await Promise.all([page.waitForEvent('load'), confirm.click()]);
     expect(await page.evaluate(() => localStorage.jwt)).toBe('');
     expect(await page.evaluate(a => JSON.parse(localStorage.webPushBindings)[a], address)).toBeUndefined();

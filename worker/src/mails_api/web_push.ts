@@ -2,13 +2,11 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { decodeBase64Url } from "hono/utils/encode";
 import type { PushSubscription } from "../utils/web_push";
-import { validPushEndpoint, webPushEnabled, webPushSetting } from "../email/web_push";
+import { validBindingId, validPushEndpoint, webPushEnabled, webPushSetting } from "../email/web_push";
 import { addressExpiryTime, isAddressExpiryEnabled } from "../utils/address_expiry";
 
 const api = new Hono<HonoCustomType>();
 const DAY = 86400000;
-const validBindingId = (id: unknown) => typeof id === "string" &&
-    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id);
 
 api.use("*", bodyLimit({
     maxSize: 4096,
@@ -77,8 +75,7 @@ api.delete("/", async c => {
     const { bindingId, unconfirmed } = await c.req.json<{ bindingId: string; unconfirmed?: boolean }>();
     if (!validBindingId(bindingId)) return c.text("Invalid binding ID", 400);
     const { address_id } = c.get("jwtPayload");
-    if (unconfirmed === true) await webPushSetting.cancelPending(c.env.DB, address_id, bindingId);
-    await webPushSetting.remove(c.env.DB, address_id, { path: "$.bindingId", expected: bindingId });
+    await webPushSetting.revoke(c.env.DB, address_id, bindingId, unconfirmed);
     return c.json({ success: true });
 });
 

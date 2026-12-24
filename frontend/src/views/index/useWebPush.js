@@ -1,5 +1,5 @@
 import { computed, effectScope, ref, watch } from 'vue'
-import { useEventListener, useStorage } from '@vueuse/core'
+import { useEventListener, useSessionStorage, useStorage } from '@vueuse/core'
 import { useGlobalState } from '../../store'
 import { api } from '../../api'
 import { useScopedI18n } from '@/i18n/app'
@@ -16,6 +16,11 @@ export function useWebPush() {
     const { jwt, settings, openSettings } = useGlobalState()
     const { t } = useScopedI18n('views.index.AccountSettings')
     const message = useMessage()
+    const revokeFailed = useSessionStorage('webPushRevokeFailed', false, { writeDefaults: false, flush: 'sync' })
+    if (revokeFailed.value) {
+        message.warning(t('pushRevokeFailed'), { duration: 0, closable: true })
+        revokeFailed.value = null
+    }
     const storageKey = 'webPushBindings'
     const storage = getPushStorage()
     const readBindings = () => JSON.parse(storage.getItem(storageKey) || '{}')
@@ -125,24 +130,32 @@ export function useWebPush() {
         }
     }
 
-    async function revokeBeforeLogout() {
-        if (!storage) return true
-        if (!(storageKey in storage) && !(supported && publicKey.value)) return true
+    async function revokeBeforeLogout(unbind) {
+        const needsLock = storage && (storageKey in storage || (supported && publicKey.value))
+        if (!needsLock) {
+            await unbind?.()
+            return true
+        }
         const mailbox = address.value
         const token = jwt.value
         try {
-            return await withBindingLock(mailbox, async (mailbox, binding) => {
-                if (jwt.value !== token) return false
-                if (!binding) return true
-                await update(mailbox, 'DELETE')
+            await withBindingLock(mailbox, async (mailbox, binding) => {
+                if (jwt.value !== token) return
+                if (!binding) return unbind?.()
+                if (unbind) {
+                    await unbind({ bindingId: binding.bindingId, unconfirmed: !binding.expiresAt })
+                    delete bindings.value[mailbox]
+                } else {
+                    await update(mailbox, 'DELETE')
+                }
                 // A tab opened before notifications were enabled may not be syncing storage.
                 if (!publicKey.value) storage.setItem(storageKey, JSON.stringify(bindings.value))
-                return address.value === mailbox && jwt.value === token
             })
-        } catch {
-            message.error(t('pushError'))
-            return false
+        } catch (error) {
+            if (unbind) throw error
+            revokeFailed.value = true
         }
+        return address.value === mailbox && jwt.value === token
     }
 
     async function check() {
